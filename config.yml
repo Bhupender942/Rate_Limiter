@@ -1,0 +1,63 @@
+redis:
+  host: localhost     # overridden by REDIS_HOST env var at runtime (see loadConfig.js)
+  port: 6379          # overridden by REDIS_PORT env var at runtime
+  # password: your-redis-password  # Uncomment for Redis AUTH
+
+rateLimiter:
+  # Default fallback when Redis is unreachable and a rule has no per-rule override.
+  # FAIL_OPEN:  allow the request (prefer availability — good for read endpoints)
+  # FAIL_CLOSED: reject the request (prefer safety — required for write/payment endpoints)
+  globalFallbackPolicy: FAIL_OPEN
+
+  rules:
+    # ── Global safety ceiling ──────────────────────────────────────────────────
+    # Applies to every request regardless of identity.
+    # Uses Fixed Window for lowest overhead — it's the outermost guard rail.
+    - id: global-ceiling
+      scope: global
+      strategy: fixedWindowCounter
+      limitRequests: 10000
+      windowSeconds: 60
+
+    # ── Per-user limit ─────────────────────────────────────────────────────────
+    # Applies when X-User-Id header is present.
+    # Uses Sliding Window Log for exact accuracy — no boundary burst.
+    - id: user-per-minute
+      scope: user
+      strategy: slidingWindowLog
+      limitRequests: 100
+      windowSeconds: 60
+
+    # ── Per-API-key hourly limit ───────────────────────────────────────────────
+    # Applies when X-API-Key header is present.
+    # Fixed window is fine here — hourly granularity makes boundary burst negligible.
+    - id: api-key-hourly
+      scope: api_key
+      strategy: fixedWindowCounter
+      limitRequests: 5000
+      windowSeconds: 3600
+
+    # ── Payments endpoint — strict, fail-closed ────────────────────────────────
+    # Uses Token Bucket: steady-state 20 req/s, allows short bursts up to 30.
+    # fallbackPolicy: FAIL_CLOSED — NEVER allow unlimited requests during Redis outage.
+    # Failing open on this endpoint means an attacker could attempt unlimited
+    # payment transactions the moment Redis goes down. That is unacceptable.
+    - id: endpoint-payments
+      scope: endpoint
+      strategy: tokenBucket
+      limitRequests: 20
+      windowSeconds: 1
+      burstCapacity: 30
+      endpoint: /api/payments
+      fallbackPolicy: FAIL_CLOSED
+
+    # ── Read-only catalog endpoint — relaxed, fail-open ────────────────────────
+    # Higher limit + fail-open: a temporary Redis outage on a catalog endpoint
+    # is much less dangerous than on payments. Prefer availability.
+    - id: endpoint-catalog
+      scope: endpoint
+      strategy: slidingWindowLog
+      limitRequests: 500
+      windowSeconds: 60
+      endpoint: /api/catalog
+      fallbackPolicy: FAIL_OPEN
